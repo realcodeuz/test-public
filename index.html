@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Mini Legends — a tiny MOBA</title>
+<style>
+  :root {
+    --blue: #3da9fc;
+    --red: #ef4565;
+    --gold: #ffd166;
+    --bg: #0b1020;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    color: #fff; user-select: none;
+  }
+  #game { position: fixed; inset: 0; touch-action: none; display: block; }
+
+  /* HUD */
+  #hud {
+    position: fixed; top: 10px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 14px;
+    pointer-events: none; font-size: 14px; font-weight: 600;
+    text-shadow: 0 1px 2px #000;
+  }
+  .pill {
+    background: rgba(0,0,0,.45); padding: 6px 12px; border-radius: 999px;
+    display: flex; align-items: center; gap: 6px; backdrop-filter: blur(4px);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; }
+
+  /* Joystick */
+  #stick {
+    position: fixed; left: 26px; bottom: 26px;
+    width: 130px; height: 130px; border-radius: 50%;
+    background: rgba(255,255,255,.06); border: 2px solid rgba(255,255,255,.15);
+    touch-action: none;
+  }
+  #knob {
+    position: absolute; left: 50%; top: 50%; width: 56px; height: 56px;
+    margin: -28px 0 0 -28px; border-radius: 50%;
+    background: rgba(255,255,255,.22); border: 2px solid rgba(255,255,255,.35);
+  }
+
+  /* Action buttons */
+  #actions {
+    position: fixed; right: 22px; bottom: 30px;
+    display: grid; gap: 14px;
+    grid-template-columns: 78px 78px; grid-template-rows: 78px 78px;
+  }
+  .btn {
+    border-radius: 50%; border: 2px solid rgba(255,255,255,.3);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 13px; color: #fff; cursor: pointer;
+    position: relative; overflow: hidden; touch-action: none;
+  }
+  #attack { grid-column: 2; grid-row: 2; background: radial-gradient(circle at 30% 30%, #ff8a5c, #d6433a); }
+  #skill  { grid-column: 1; grid-row: 1; background: radial-gradient(circle at 30% 30%, #7aa2ff, #3b5bdb); width:70px;height:70px;align-self:end; }
+  .btn small { font-size: 10px; opacity: .85; font-weight: 600; }
+  .btn .cd {
+    position: absolute; inset: 0; background: rgba(0,0,0,.55);
+    transform-origin: bottom; transform: scaleY(0); pointer-events: none;
+  }
+  .btn:active { filter: brightness(1.15); }
+
+  /* Overlay (start / end screens) */
+  #overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    background: radial-gradient(circle at 50% 35%, rgba(61,169,252,.18), rgba(11,16,32,.92));
+    gap: 16px; padding: 24px;
+  }
+  #overlay h1 { margin: 0; font-size: clamp(28px, 7vw, 52px); letter-spacing: .5px; }
+  #overlay h1 span { color: var(--gold); }
+  #overlay p { margin: 0; max-width: 460px; line-height: 1.5; opacity: .9; }
+  #overlay .keys { font-size: 13px; opacity: .7; }
+  #play {
+    margin-top: 6px; padding: 14px 34px; font-size: 18px; font-weight: 700;
+    border: none; border-radius: 999px; cursor: pointer; color: #06121f;
+    background: linear-gradient(90deg, var(--gold), #ffb703);
+    box-shadow: 0 8px 24px rgba(255,183,3,.35);
+  }
+  #play:active { transform: translateY(1px); }
+  .hidden { display: none !important; }
+  #result { font-size: clamp(30px, 9vw, 60px); font-weight: 800; }
+  .win { color: #51cf66; } .lose { color: var(--red); }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div class="pill"><span class="dot" style="background:var(--blue)"></span><span id="hp">100/100</span> HP</div>
+  <div class="pill"><span class="dot" style="background:#8ec5ff"></span><span id="mp">100/100</span> MP</div>
+  <div class="pill"><span class="dot" style="background:var(--gold)"></span><span id="kills">0</span> K · <span id="gold">0</span>g</div>
+</div>
+
+<div id="stick"><div id="knob"></div></div>
+
+<div id="actions">
+  <div class="btn" id="skill">SKILL<small>spacebar</small><div class="cd"></div></div>
+  <div class="btn" id="attack">ATK<small>auto</small><div class="cd"></div></div>
+</div>
+
+<div id="overlay">
+  <h1>MINI <span>LEGENDS</span></h1>
+  <p>A pocket-sized MOBA. Push the lane, smash minions, take down the enemy hero, then destroy their tower to win.</p>
+  <p class="keys">Move: <b>WASD / Arrows</b> or left joystick · Skill: <b>Space</b> or button · Attacks are automatic</p>
+  <button id="play">PLAY</button>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  // ---- World constants -----------------------------------------------------
+  const W = { w: 1600, h: 900 };          // logical world size
+  const view = { x: 0, y: 0, scale: 1 };  // camera (centered on hero)
+  let DPR = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(innerWidth * DPR);
+    canvas.height = Math.floor(innerHeight * DPR);
+    canvas.style.width = innerWidth + "px";
+    canvas.style.height = innerHeight + "px";
+    // scale so the world height roughly fills the screen, with a sensible zoom
+    view.scale = Math.max(innerWidth, innerHeight) / 1100;
+  }
+  addEventListener("resize", resize);
+  resize();
+
+  // ---- Input ---------------------------------------------------------------
+  const keys = {};
+  addEventListener("keydown", e => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key === " ") { e.preventDefault(); castSkill(); }
+  });
+  addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+
+  // Joystick
+  const stick = document.getElementById("stick");
+  const knob = document.getElementById("knob");
+  const joy = { active: false, id: null, dx: 0, dy: 0 };
+  const R = 50;
+  function stickStart(e) {
+    const t = e.changedTouches ? e.changedTouches[0] : e;
+    joy.active = true; joy.id = e.changedTouches ? t.identifier : "mouse";
+    stickMove(e);
+  }
+  function stickMove(e) {
+    if (!joy.active) return;
+    const rect = stick.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    let t = e;
+    if (e.changedTouches) {
+      t = [...e.changedTouches].find(x => x.identifier === joy.id) ||
+          [...e.touches].find(x => x.identifier === joy.id);
+      if (!t) return;
+    }
+    let dx = t.clientX - cx, dy = t.clientY - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    const cl = Math.min(len, R);
+    dx = dx / len * cl; dy = dy / len * cl;
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    joy.dx = dx / R; joy.dy = dy / R;
+  }
+  function stickEnd() {
+    joy.active = false; joy.dx = joy.dy = 0;
+    knob.style.transform = "translate(0,0)";
+  }
+  stick.addEventListener("touchstart", e => { e.preventDefault(); stickStart(e); }, { passive: false });
+  stick.addEventListener("touchmove",  e => { e.preventDefault(); stickMove(e);  }, { passive: false });
+  stick.addEventListener("touchend",   e => { e.preventDefault(); stickEnd();    }, { passive: false });
+  stick.addEventListener("mousedown", stickStart);
+  addEventListener("mousemove", e => { if (joy.id === "mouse") stickMove(e); });
+  addEventListener("mouseup",   () => { if (joy.id === "mouse") stickEnd(); });
+
+  document.getElementById("skill").addEventListener("touchstart", e => { e.preventDefault(); castSkill(); }, { passive:false });
+  document.getElementById("skill").addEventListener("mousedown",  e => { e.preventDefault(); castSkill(); });
+
+  // ---- Game entities -------------------------------------------------------
+  const TEAM = { ALLY: "ally", ENEMY: "enemy" };
+  let hero, enemyHero, units, projectiles, floaters, towers, running, spawnT, killCount, gold, skillCd, hitFlash;
+
+  function freshHero(team, x) {
+    return {
+      team, x, y: W.h / 2, r: 22, type: "hero",
+      hp: 600, maxHp: 600, mp: 100, maxMp: 100,
+      atk: 45, range: 150, atkCd: 0, atkRate: 0.85,
+      speed: 230, alive: true, respawn: 0, facing: team === TEAM.ALLY ? 1 : -1,
+    };
+  }
+
+  function reset() {
+    hero = freshHero(TEAM.ALLY, 220);
+    enemyHero = freshHero(TEAM.ENEMY, W.w - 220);
+    units = [];
+    projectiles = [];
+    floaters = [];
+    towers = [
+      { team: TEAM.ALLY,  x: 120,       y: W.h/2, r: 46, hp: 1200, maxHp: 1200, atk: 70, range: 260, atkCd: 0, type: "tower", alive: true },
+      { team: TEAM.ENEMY, x: W.w - 120, y: W.h/2, r: 46, hp: 1200, maxHp: 1200, atk: 70, range: 260, atkCd: 0, type: "tower", alive: true },
+    ];
+    running = true; spawnT = 0; killCount = 0; gold = 0; skillCd = 0; hitFlash = 0;
+    updateHud();
+  }
+
+  function spawnWave() {
+    for (let i = 0; i < 3; i++) {
+      units.push(makeMinion(TEAM.ALLY, 180 - i * 46, W.h/2 + (i-1)*40));
+      units.push(makeMinion(TEAM.ENEMY, W.w - 180 + i * 46, W.h/2 + (i-1)*40));
+    }
+  }
+  function makeMinion(team, x, y) {
+    return {
+      team, x, y, r: 13, type: "minion",
+      hp: 120, maxHp: 120, atk: 14, range: 80, atkCd: 0, atkRate: 1,
+      speed: 70, alive: true, bounty: 25,
+    };
+  }
+
+  // ---- Combat helpers ------------------------------------------------------
+  function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+  function isEnemy(a, b) { return a.team !== b.team; }
+
+  function allTargets(forUnit) {
+    const list = [];
+    if (hero.alive && isEnemy(forUnit, hero)) list.push(hero);
+    if (enemyHero.alive && isEnemy(forUnit, enemyHero)) list.push(enemyHero);
+    for (const u of units) if (u.alive && isEnemy(forUnit, u)) list.push(u);
+    for (const t of towers) if (t.alive && isEnemy(forUnit, t)) list.push(t);
+    return list;
+  }
+  function nearestEnemy(forUnit, maxRange) {
+    let best = null, bd = Infinity;
+    for (const t of allTargets(forUnit)) {
+      const d = dist(forUnit, t);
+      if (d < bd && (maxRange == null || d <= maxRange + t.r)) { bd = d; best = t; }
+    }
+    return best;
+  }
+
+  function shoot(from, to, dmg, color) {
+    const ang = Math.atan2(to.y - from.y, to.x - from.x);
+    projectiles.push({
+      x: from.x, y: from.y, vx: Math.cos(ang)*520, vy: Math.sin(ang)*520,
+      r: 6, dmg, color, team: from.team, target: to, life: 2,
+    });
+  }
+
+  function damage(target, dmg, fromHero) {
+    target.hp -= dmg;
+    floaters.push({ x: target.x, y: target.y - target.r - 6, txt: Math.round(dmg), t: 0,
+                    color: target === hero ? "#ff8585" : "#fff" });
+    if (target === hero) hitFlash = 0.25;
+    if (target.hp <= 0 && target.alive) {
+      target.alive = false;
+      if (target.type === "minion") {
+        if (fromHero) { gold += target.bounty; }
+      }
+      if (target.type === "hero") {
+        target.respawn = 5;
+        if (target === enemyHero && fromHero) { killCount++; gold += 150; }
+      }
+      if (target.type === "tower") {
+        if (target.team === TEAM.ENEMY) endGame(true);
+        else endGame(false);
+      }
+    }
+  }
+
+  // ---- Hero abilities ------------------------------------------------------
+  function castSkill() {
+    if (!running || !hero.alive) return;
+    if (skillCd > 0 || hero.mp < 35) return;
+    hero.mp -= 35; skillCd = 4;
+    // Cone burst: hit all enemies in front within radius
+    const reach = 230;
+    for (const t of allTargets(hero)) {
+      const d = dist(hero, t);
+      if (d <= reach + t.r) {
+        const ang = Math.atan2(t.y - hero.y, t.x - hero.x);
+        const facingAng = hero.facing >= 0 ? 0 : Math.PI;
+        let diff = Math.abs(((ang - facingAng + Math.PI*3) % (Math.PI*2)) - Math.PI);
+        if (diff < 1.1) {
+          damage(t, 90, true);
+          // knock back slightly
+          t.x += Math.cos(ang) * 26; t.y += Math.sin(ang) * 26;
+        }
+      }
+    }
+    // visual
+    floaters.push({ x: hero.x + hero.facing*120, y: hero.y, txt: "✦", t: 0, color: "#9ad", big: true });
+    skillFx = { x: hero.x, y: hero.y, dir: hero.facing, t: 0 };
+  }
+  let skillFx = null;
+
+  // ---- AI ------------------------------------------------------------------
+  function unitAI(u, dt, goalX) {
+    if (!u.alive) return;
+    const target = nearestEnemy(u, 99999);
+    let moveTarget = { x: goalX, y: W.h/2 + (u._lane || 0) };
+    if (target) {
+      const d = dist(u, target);
+      if (d <= u.range + target.r) {
+        // attack
+        u.atkCd -= dt;
+        if (u.atkCd <= 0) {
+          u.atkCd = u.atkRate;
+          if (u.type === "tower") shoot(u, target, u.atk, "#ffd27f");
+          else { damage(target, u.atk, false); }
+        }
+        return; // hold position while attacking
+      } else if (u.type !== "tower") {
+        moveTarget = target;
+      }
+    }
+    if (u.type === "tower") return;
+    const ang = Math.atan2(moveTarget.y - u.y, moveTarget.x - u.x);
+    u.x += Math.cos(ang) * u.speed * dt;
+    u.y += Math.sin(ang) * u.speed * dt;
+  }
+
+  function enemyHeroAI(dt) {
+    const u = enemyHero;
+    if (!u.alive) return;
+    const target = nearestEnemy(u, 99999);
+    let mt = { x: 300, y: W.h/2 };
+    if (target) {
+      const d = dist(u, target);
+      u.facing = target.x >= u.x ? 1 : -1;
+      if (d <= u.range + target.r) {
+        u.atkCd -= dt;
+        if (u.atkCd <= 0) { u.atkCd = u.atkRate; shoot(u, target, u.atk, "#ff99db"); }
+        // kite a touch toward target's center
+        mt = null;
+      } else mt = target;
+    }
+    if (mt) {
+      const ang = Math.atan2(mt.y - u.y, mt.x - u.x);
+      u.x += Math.cos(ang) * u.speed * 0.8 * dt;
+      u.y += Math.sin(ang) * u.speed * 0.8 * dt;
+    }
+    // occasional skill-ish burst when hero is close
+    if (hero.alive && dist(u, hero) < 200) {
+      u._sk = (u._sk || 0) - dt;
+      if (u._sk <= 0) { u._sk = 6; shoot(u, hero, 70, "#ff79c6"); }
+    }
+  }
+
+  // ---- Main update ---------------------------------------------------------
+  function update(dt) {
+    if (!running) return;
+    spawnT -= dt;
+    if (spawnT <= 0) { spawnWave(); spawnT = 9; }
+    skillCd = Math.max(0, skillCd - dt);
+    hitFlash = Math.max(0, hitFlash - dt);
+
+    // Hero movement
+    if (hero.alive) {
+      let mx = (keys["d"] || keys["arrowright"] ? 1 : 0) - (keys["a"] || keys["arrowleft"] ? 1 : 0);
+      let my = (keys["s"] || keys["arrowdown"]  ? 1 : 0) - (keys["w"] || keys["arrowup"]   ? 1 : 0);
+      mx += joy.dx; my += joy.dy;
+      const len = Math.hypot(mx, my);
+      if (len > 0.05) {
+        mx /= Math.max(len, 1); my /= Math.max(len, 1);
+        hero.x += mx * hero.speed * dt;
+        hero.y += my * hero.speed * dt;
+        if (Math.abs(mx) > 0.1) hero.facing = mx > 0 ? 1 : -1;
+      }
+      // Auto-attack
+      hero.atkCd -= dt;
+      const tgt = nearestEnemy(hero, hero.range);
+      if (tgt && hero.atkCd <= 0) {
+        hero.atkCd = hero.atkRate;
+        hero.facing = tgt.x >= hero.x ? 1 : -1;
+        shoot(hero, tgt, hero.atk, "#7fd7ff");
+      }
+      // regen
+      hero.mp = Math.min(hero.maxMp, hero.mp + 6 * dt);
+      hero.hp = Math.min(hero.maxHp, hero.hp + 4 * dt);
+    } else {
+      hero.respawn -= dt;
+      if (hero.respawn <= 0) { Object.assign(hero, { alive: true, hp: hero.maxHp, mp: hero.maxMp, x: 220, y: W.h/2 }); }
+    }
+
+    // Enemy hero
+    if (enemyHero.alive) {
+      enemyHeroAI(dt);
+      enemyHero.hp = Math.min(enemyHero.maxHp, enemyHero.hp + 5*dt);
+    } else {
+      enemyHero.respawn -= dt;
+      if (enemyHero.respawn <= 0) Object.assign(enemyHero, { alive: true, hp: enemyHero.maxHp, x: W.w-220, y: W.h/2 });
+    }
+
+    // Minions + towers
+    for (const u of units) {
+      if (u._lane === undefined) u._lane = (u.y - W.h/2);
+      unitAI(u, dt, u.team === TEAM.ALLY ? W.w : 0);
+    }
+    for (const t of towers) unitAI(t, dt);
+
+    // keep things on the field
+    for (const e of [hero, enemyHero, ...units]) {
+      e.x = Math.max(e.r, Math.min(W.w - e.r, e.x));
+      e.y = Math.max(120, Math.min(W.h - 120, e.y));
+    }
+
+    // Projectiles
+    for (const p of projectiles) {
+      p.life -= dt;
+      // light homing toward target if alive
+      if (p.target && p.target.alive) {
+        const ang = Math.atan2(p.target.y - p.y, p.target.x - p.x);
+        const sp = Math.hypot(p.vx, p.vy);
+        p.vx += Math.cos(ang)*sp*2.5*dt; p.vy += Math.sin(ang)*sp*2.5*dt;
+        const ns = Math.hypot(p.vx, p.vy);
+        p.vx = p.vx/ns*sp; p.vy = p.vy/ns*sp;
+      }
+      p.x += p.vx*dt; p.y += p.vy*dt;
+      if (p.target && p.target.alive && dist(p, p.target) <= p.target.r + p.r) {
+        damage(p.target, p.dmg, p.team === TEAM.ALLY);
+        p.life = 0;
+      }
+    }
+    projectiles = projectiles.filter(p => p.life > 0);
+
+    // cleanup dead minions
+    units = units.filter(u => u.alive);
+
+    // floaters
+    for (const f of floaters) { f.t += dt; f.y -= 24*dt; }
+    floaters = floaters.filter(f => f.t < 0.9);
+    if (skillFx) { skillFx.t += dt; if (skillFx.t > 0.35) skillFx = null; }
+
+    // Camera follows hero
+    view.x = hero.x; view.y = hero.y;
+
+    updateHud();
+    updateCd();
+  }
+
+  // ---- HUD -----------------------------------------------------------------
+  const el = id => document.getElementById(id);
+  function updateHud() {
+    el("hp").textContent = Math.max(0, Math.round(hero.hp)) + "/" + hero.maxHp;
+    el("mp").textContent = Math.round(hero.mp) + "/" + hero.maxMp;
+    el("kills").textContent = killCount;
+    el("gold").textContent = gold;
+  }
+  const skillCdEl = document.querySelector("#skill .cd");
+  function updateCd() {
+    skillCdEl.style.transform = `scaleY(${skillCd / 4})`;
+  }
+
+  // ---- Render --------------------------------------------------------------
+  function worldToScreen(x, y) {
+    return [
+      (x - view.x) * view.scale + canvas.width / 2,
+      (y - view.y) * view.scale + canvas.height / 2,
+    ];
+  }
+
+  function draw() {
+    ctx.save();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // background field
+    ctx.fillStyle = "#0e1630";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const s = view.scale;
+    ctx.translate(canvas.width/2 - view.x*s, canvas.height/2 - view.y*s);
+    ctx.scale(s, s);
+
+    // lane
+    ctx.fillStyle = "#16203f";
+    roundRect(60, W.h/2 - 130, W.w - 120, 260, 60); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.06)"; ctx.lineWidth = 4;
+    roundRect(60, W.h/2 - 130, W.w - 120, 260, 60); ctx.stroke();
+
+    // base markers
+    drawBase(120, "#1c4f8a");
+    drawBase(W.w - 120, "#7a1f33");
+
+    // grid dots
+    ctx.fillStyle = "rgba(255,255,255,.04)";
+    for (let gx = 100; gx < W.w; gx += 80)
+      for (let gy = W.h/2-110; gy < W.h/2+110; gy += 80) {
+        ctx.beginPath(); ctx.arc(gx, gy, 3, 0, 7); ctx.fill();
+      }
+
+    // towers
+    for (const t of towers) if (t.alive) drawTower(t);
+
+    // skill fx
+    if (skillFx) {
+      ctx.save();
+      ctx.globalAlpha = 1 - skillFx.t / 0.35;
+      ctx.translate(skillFx.x, skillFx.y);
+      ctx.fillStyle = "rgba(122,162,255,.5)";
+      ctx.beginPath();
+      ctx.moveTo(0,0);
+      const a0 = skillFx.dir>0 ? -1.1 : Math.PI-1.1;
+      ctx.arc(0,0, 230*(0.5+skillFx.t*1.5), a0, a0+2.2);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    // minions
+    for (const u of units) drawUnit(u);
+
+    // heroes
+    if (enemyHero.alive) drawHero(enemyHero, "#ef4565", "#ff8aa5");
+    if (hero.alive) drawHero(hero, "#3da9fc", "#9fd8ff");
+
+    // projectiles
+    for (const p of projectiles) {
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // floaters
+    ctx.textAlign = "center";
+    for (const f of floaters) {
+      ctx.globalAlpha = 1 - f.t/0.9;
+      ctx.fillStyle = f.color || "#fff";
+      ctx.font = (f.big ? 40 : 22) + "px system-ui, sans-serif";
+      ctx.fillText(f.txt, f.x, f.y);
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+
+    // hit flash vignette
+    if (hitFlash > 0) {
+      ctx.fillStyle = `rgba(239,69,101,${hitFlash*0.6})`;
+      ctx.fillRect(0,0,canvas.width, canvas.height);
+    }
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.arcTo(x+w, y, x+w, y+h, r);
+    ctx.arcTo(x+w, y+h, x, y+h, r);
+    ctx.arcTo(x, y+h, x, y, r);
+    ctx.arcTo(x, y, x+w, y, r);
+    ctx.closePath();
+  }
+
+  function drawBase(x, color) {
+    ctx.save();
+    ctx.translate(x, W.h/2);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = .5;
+    ctx.beginPath(); ctx.arc(0,0, 90, 0, 7); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  function bar(x, y, w, ratio, color) {
+    ctx.fillStyle = "rgba(0,0,0,.5)";
+    roundRect(x, y, w, 7, 3); ctx.fill();
+    ctx.fillStyle = color;
+    roundRect(x, y, w * Math.max(0, ratio), 7, 3); ctx.fill();
+  }
+
+  function drawTower(t) {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    // range ring
+    ctx.strokeStyle = t.team===TEAM.ALLY ? "rgba(61,169,252,.12)" : "rgba(239,69,101,.12)";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0,0, t.range, 0, 7); ctx.stroke();
+    // body
+    ctx.fillStyle = t.team===TEAM.ALLY ? "#2b6cb0" : "#b03050";
+    ctx.beginPath(); ctx.arc(0,0, t.r, 0, 7); ctx.fill();
+    ctx.fillStyle = "#e8eefc";
+    ctx.beginPath(); ctx.arc(0,0, t.r*0.5, 0, 7); ctx.fill();
+    ctx.restore();
+    bar(t.x - t.r, t.y - t.r - 16, t.r*2, t.hp/t.maxHp, t.team===TEAM.ALLY ? "#3da9fc" : "#ef4565");
+  }
+
+  function drawUnit(u) {
+    ctx.save();
+    ctx.translate(u.x, u.y);
+    ctx.fillStyle = u.team===TEAM.ALLY ? "#3da9fc" : "#ef4565";
+    ctx.beginPath(); ctx.arc(0,0, u.r, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.85)";
+    ctx.beginPath(); ctx.arc(0,-2, u.r*0.45, 0, 7); ctx.fill();
+    ctx.restore();
+    bar(u.x - u.r, u.y - u.r - 9, u.r*2, u.hp/u.maxHp, u.team===TEAM.ALLY ? "#7fd7ff" : "#ff8aa5");
+  }
+
+  function drawHero(h, color, glow) {
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    // attack-range hint (subtle)
+    ctx.strokeStyle = color + "22";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0,0, h.range, 0, 7); ctx.stroke();
+    // shadow
+    ctx.fillStyle = "rgba(0,0,0,.35)";
+    ctx.beginPath(); ctx.ellipse(0, h.r*0.8, h.r*0.9, h.r*0.4, 0,0,7); ctx.fill();
+    // body
+    ctx.shadowColor = glow; ctx.shadowBlur = 18;
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(0,0, h.r, 0, 7); ctx.fill();
+    ctx.shadowBlur = 0;
+    // face / facing marker
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(h.facing*h.r*0.45, -h.r*0.15, h.r*0.28, 0, 7); ctx.fill();
+    // crown to denote hero
+    ctx.fillStyle = "#ffd166";
+    ctx.beginPath();
+    ctx.moveTo(-10, -h.r-6); ctx.lineTo(-5,-h.r+4); ctx.lineTo(0,-h.r-8);
+    ctx.lineTo(5,-h.r+4); ctx.lineTo(10,-h.r-6); ctx.lineTo(7,-h.r+6); ctx.lineTo(-7,-h.r+6);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    bar(h.x - h.r-4, h.y - h.r - 22, (h.r+4)*2, h.hp/h.maxHp, color);
+  }
+
+  // ---- Loop ----------------------------------------------------------------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ---- Game flow -----------------------------------------------------------
+  const overlay = document.getElementById("overlay");
+  function startGame() {
+    reset();
+    overlay.classList.add("hidden");
+  }
+  function endGame(win) {
+    running = false;
+    overlay.classList.remove("hidden");
+    overlay.innerHTML = `
+      <div id="result" class="${win ? "win" : "lose"}">${win ? "VICTORY" : "DEFEAT"}</div>
+      <p>${win ? "Enemy tower destroyed. GG!" : "Your tower fell. Better luck next match."}</p>
+      <p class="keys">Kills: <b>${killCount}</b> · Gold: <b>${gold}</b></p>
+      <button id="play">PLAY AGAIN</button>`;
+    document.getElementById("play").addEventListener("click", startGame);
+  }
+  document.getElementById("play").addEventListener("click", startGame);
+
+})();
+</script>
+</body>
+</html>
